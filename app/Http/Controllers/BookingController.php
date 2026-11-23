@@ -8,12 +8,151 @@ use App\Models\Promo;
 use App\Models\User;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Storage;
 
 class BookingController extends Controller
 {
     // Harga per jam: Rp 300.000 (linear)
     public const PRICE_PER_HOUR = 300000;
+
+    // Durasi hold slot saat proses pembayaran berlangsung (1 menit 30 detik)
+    public const HOLD_DURATION_SECONDS = 90;
+
+    /**
+     * Bersihkan hold sementara yang kadaluarsa (tanpa bukti bayar > 90 detik).
+     */
+    public static function cleanupExpiredHolds(): void
+    {
+        Booking::query()
+            ->where('status', Booking::STATUS_PENDING)
+            ->whereNull('payment_proof')
+            ->where('created_at', '<', now()->subSeconds(self::HOLD_DURATION_SECONDS))
+            ->delete();
+    }
+
+    /**
+     * Amankan slot sementara (hold) saat user mulai proses transaksi QRIS.
+     * Mencegah race condition agar user lain tidak dapat memilih slot ini selama 90 detik.
+     */
+    public function hold(Request $request)
+    {
+        $validated = $request->validate([
+            'court_id' => ['required', 'exists:courts,id'],
+            'date' => ['required', 'date', 'after_or_equal:today'],
+            'start_time' => ['required', 'regex:/^\d{2}:\d{2}$/'],
+            'duration_hours' => ['required', 'integer', 'min:1', 'max:8'],
+            'promo_code' => ['nullable', 'string'],
+        ]);
+
+        $startH = (int) explode(':', $validated['start_time'])[0];
+        $endH = $startH + (int) $validated['duration_hours'];
+        $startTime = str_pad($startH, 2, '0', STR_PAD_LEFT).':00';
+        $endTime = str_pad($endH, 2, '0', STR_PAD_LEFT).':00';
+
+        if ($endH > 24) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Durasi booking melebihi batas jam operasional (max 24:00).',
+            ], 422);
+        }
+
+        $hours = (int) $validated['duration_hours'];
+        $total = $hours * self::PRICE_PER_HOUR;
+
+        if (! empty($validated['promo_code'])) {
+            $promo = Promo::where('code', strtoupper($validated['promo_code']))
+                ->where('is_active', true)
+                ->first();
+
+            if (! $promo) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Kode promo tidak valid atau sudah tidak aktif.',
+                ], 422);
+            }
+
+            $total = $total * (1 - ($promo->discount_percentage / 100));
+        }
+
+        self::cleanupExpiredHolds();
+
+        // Hapus hold unconfirmed milik user ini sebelumnya jika ada
+        Booking::query()
+            ->where('user_id', $request->user()->id)
+            ->where('status', Booking::STATUS_PENDING)
+            ->whereNull('payment_proof')
+            ->delete();
+
+        $booking = null;
+        $conflict = false;
+
+        DB::transaction(function () use ($validated, $startTime, $endTime, $hours, $total, $request, &$booking, &$conflict): void {
+            Court::query()
+                ->where('id', $validated['court_id'])
+                ->lockForUpdate()
+                ->firstOrFail();
+
+            $conflict = Booking::query()
+                ->where('court_id', $validated['court_id'])
+                ->whereDate('date', $validated['date'])
+                ->whereIn('status', [Booking::STATUS_PENDING, Booking::STATUS_CONFIRMED])
+                ->where(function ($query) use ($startTime, $endTime): void {
+                    $query->where('start_time', '<', $endTime)
+                        ->where('end_time', '>', $startTime);
+                })
+                ->exists();
+
+            if ($conflict) {
+                return;
+            }
+
+            $booking = Booking::query()->create([
+                'user_id' => $request->user()->id,
+                'court_id' => $validated['court_id'],
+                'date' => $validated['date'],
+                'start_time' => $startTime,
+                'end_time' => $endTime,
+                'duration_hours' => $hours,
+                'status' => Booking::STATUS_PENDING,
+                'price_per_hour' => self::PRICE_PER_HOUR,
+                'total_price' => $total,
+                'payment_proof' => null,
+            ]);
+        });
+
+        if ($conflict || ! $booking) {
+            return response()->json([
+                'success' => false,
+                'conflict' => true,
+                'message' => 'Slot lapangan pada jam tersebut sedang dalam proses transaksi oleh user lain atau sudah terisi. Silakan pilih jadwal lain.',
+            ], 409);
+        }
+
+        return response()->json([
+            'success' => true,
+            'booking_id' => $booking->id,
+            'total' => $total,
+            'expires_in' => self::HOLD_DURATION_SECONDS,
+        ]);
+    }
+
+    /**
+     * Lepaskan hold slot bila user membatalkan proses pembayaran.
+     */
+    public function release(Request $request)
+    {
+        $validated = $request->validate([
+            'booking_id' => ['required', 'integer'],
+        ]);
+
+        Booking::query()
+            ->where('id', $validated['booking_id'])
+            ->where('user_id', $request->user()->id)
+            ->where('status', Booking::STATUS_PENDING)
+            ->whereNull('payment_proof')
+            ->delete();
+
+        return response()->json(['success' => true]);
+    }
 
     public function store(Request $request)
     {
@@ -24,6 +163,7 @@ class BookingController extends Controller
             'duration_hours' => ['required', 'integer', 'min:1', 'max:8'],
             'promo_code' => ['nullable', 'string'],
             'payment_proof' => ['required', 'file', 'image', 'mimes:jpg,jpeg,png,webp', 'max:5120'],
+            'held_booking_id' => ['nullable', 'integer'],
         ], [
             'court_id.required' => 'Lapangan wajib dipilih.',
             'date.required' => 'Tanggal booking wajib diisi.',
@@ -37,7 +177,30 @@ class BookingController extends Controller
             'payment_proof.max' => 'Ukuran file bukti pembayaran maksimal 5MB.',
         ]);
 
-        [$startTime, $endTime, $endH] = $this->resolveTimeWindow($validated['start_time'], (int) $validated['duration_hours']);
+        // Jika user memiliki hold slot yang masih valid, konfirmasi hold tersebut
+        if (! empty($validated['held_booking_id'])) {
+            $held = Booking::query()
+                ->where('id', $validated['held_booking_id'])
+                ->where('user_id', $request->user()->id)
+                ->where('status', Booking::STATUS_PENDING)
+                ->whereNull('payment_proof')
+                ->where('created_at', '>=', now()->subSeconds(self::HOLD_DURATION_SECONDS + 30))
+                ->first();
+
+            if ($held) {
+                $paymentProofPath = $request->file('payment_proof')->store('payments', 'public');
+                $held->update([
+                    'payment_proof' => $paymentProofPath,
+                ]);
+
+                return back()->with('success', 'Booking berhasil dibuat dan bukti pembayaran telah diunggah! Menunggu konfirmasi admin.');
+            }
+        }
+
+        self::cleanupExpiredHolds();
+
+        $startH = (int) explode(':', $validated['start_time'])[0];
+        $endH = $startH + (int) $validated['duration_hours'];
 
         // Pastikan tidak melebihi jam 24
         if ($endH > 24) {
@@ -46,17 +209,38 @@ class BookingController extends Controller
             ])->withInput();
         }
 
+        $startTime = str_pad($startH, 2, '0', STR_PAD_LEFT).':00';
+        $endTime = str_pad($endH, 2, '0', STR_PAD_LEFT).':00';
+
+        // Cek konflik jadwal (time overlap check)
+        $conflict = Booking::query()
+            ->where('court_id', $validated['court_id'])
+            ->whereDate('date', $validated['date'])
+            ->whereIn('status', [Booking::STATUS_PENDING, Booking::STATUS_CONFIRMED])
+            ->where(function ($query) use ($startTime, $endTime) {
+                // Booking baru [start, end) tumpang tindih dengan existing [start_time, end_time)
+                $query->where('start_time', '<', $endTime)
+                    ->where('end_time', '>', $startTime);
+            })
+            ->exists();
+
+        if ($conflict) {
+            return back()->withErrors([
+                'start_time' => 'Jadwal sudah terisi, silakan pilih jam lain.',
+            ])->withInput();
+        }
+
         $hours = (int) $validated['duration_hours'];
         $total = $hours * self::PRICE_PER_HOUR;
 
-        // Validate promo code before entering the transaction so we can return
-        // a user-friendly error without consuming the lock.
-        if (! empty($validated['promo_code'])) {
-            $promo = Promo::where('code', strtoupper($validated['promo_code']))
+        if (! empty($request->promo_code)) {
+            $promo = Promo::where('code', strtoupper($request->promo_code))
                 ->where('is_active', true)
                 ->first();
 
-            if (! $promo) {
+            if ($promo) {
+                $total = $total * (1 - ($promo->discount_percentage / 100));
+            } else {
                 return back()->withErrors([
                     'promo_code' => 'Kode promo tidak valid atau sudah tidak aktif.',
                 ])->withInput();
@@ -69,33 +253,18 @@ class BookingController extends Controller
         // DB transaction increases lock-hold time unnecessarily.
         $paymentProofPath = $request->file('payment_proof')->store('payments', 'public');
 
-        $conflict = $this->attemptAtomicBooking(
-            courtId: $validated['court_id'],
-            date: $validated['date'],
-            startTime: $startTime,
-            endTime: $endTime,
-            insertData: [
-                'user_id' => $request->user()->id,
-                'court_id' => $validated['court_id'],
-                'date' => $validated['date'],
-                'start_time' => $startTime,
-                'end_time' => $endTime,
-                'duration_hours' => $hours,
-                'status' => Booking::STATUS_PENDING,
-                'price_per_hour' => self::PRICE_PER_HOUR,
-                'total_price' => $total,
-                'payment_proof' => $paymentProofPath,
-            ]
-        );
-
-        if ($conflict) {
-            // Clean up the already-uploaded file so storage is not leaked.
-            Storage::disk('public')->delete($paymentProofPath);
-
-            return back()->withErrors([
-                'start_time' => 'Maaf, lapangan ini baru saja dipesan oleh pelanggan lain. Silakan pilih jadwal yang tersedia.',
-            ])->withInput();
-        }
+        Booking::query()->create([
+            'user_id' => $request->user()->id,
+            'court_id' => $court->id,
+            'date' => $validated['date'],
+            'start_time' => $startTime,
+            'end_time' => $endTime,
+            'duration_hours' => $hours,
+            'status' => Booking::STATUS_PENDING,
+            'price_per_hour' => self::PRICE_PER_HOUR,
+            'total_price' => $total,
+            'payment_proof' => $paymentProofPath,
+        ]);
 
         return back()->with('success', 'Booking berhasil dibuat dan bukti pembayaran telah diunggah! Menunggu konfirmasi admin.');
     }
@@ -144,7 +313,8 @@ class BookingController extends Controller
             'duration_hours.required' => 'Durasi wajib diisi.',
         ]);
 
-        [$startTime, $endTime, $endH] = $this->resolveTimeWindow($validated['start_time'], (int) $validated['duration_hours']);
+        $startH = (int) explode(':', $validated['start_time'])[0];
+        $endH = $startH + (int) $validated['duration_hours'];
 
         if ($endH > 24) {
             return back()->withErrors([
@@ -152,39 +322,51 @@ class BookingController extends Controller
             ])->withInput();
         }
 
-        $hours = (int) $validated['duration_hours'];
-        $total = $hours * self::PRICE_PER_HOUR;
-        $customer = User::where('name', $validated['customer_name'])
-            ->where('role', User::ROLE_USER)
-            ->first();
-        $userId = $customer?->id ?? $request->user()->id;
+        $startTime = str_pad($startH, 2, '0', STR_PAD_LEFT).':00';
+        $endTime = str_pad($endH, 2, '0', STR_PAD_LEFT).':00';
 
-        $conflict = $this->attemptAtomicBooking(
-            courtId: $validated['court_id'],
-            date: $validated['date'],
-            startTime: $startTime,
-            endTime: $endTime,
-            insertData: [
-                'user_id' => $userId,
-                'court_id' => $validated['court_id'],
-                'customer_name' => $validated['customer_name'],
-                'date' => $validated['date'],
-                'start_time' => $startTime,
-                'end_time' => $endTime,
-                'duration_hours' => $hours,
-                // Kasir langsung confirmed karena bayar di tempat
-                'status' => Booking::STATUS_CONFIRMED,
-                'price_per_hour' => self::PRICE_PER_HOUR,
-                'total_price' => $total,
-                'notes' => 'Walk-in — dicatat oleh kasir.'.($customer ? '' : ' (tamu/non-member)'),
-            ]
-        );
+        // Cek konflik jadwal
+        $conflict = Booking::query()
+            ->where('court_id', $validated['court_id'])
+            ->whereDate('date', $validated['date'])
+            ->whereIn('status', [Booking::STATUS_PENDING, Booking::STATUS_CONFIRMED])
+            ->where(function ($query) use ($startTime, $endTime) {
+                $query->where('start_time', '<', $endTime)
+                    ->where('end_time', '>', $startTime);
+            })
+            ->exists();
 
         if ($conflict) {
             return back()->withErrors([
                 'start_time' => 'Jadwal sudah terisi, silakan pilih jam lain.',
             ])->withInput();
         }
+
+        $hours = (int) $validated['duration_hours'];
+        $total = $hours * self::PRICE_PER_HOUR;
+        $court = Court::query()->findOrFail($validated['court_id']);
+
+        // Cari user pelanggan berdasarkan nama (walk-in: gunakan akun kasir sendiri jika tidak ditemukan)
+        $customer = User::where('name', $validated['customer_name'])
+            ->where('role', User::ROLE_USER)
+            ->first();
+        $userId = $customer?->id ?? $request->user()->id;
+
+        Booking::query()->create([
+            'user_id' => $userId,
+            'court_id' => $court->id,
+            'customer_name' => $validated['customer_name'],
+            'date' => $validated['date'],
+            'start_time' => $startTime,
+            'end_time' => $endTime,
+            'duration_hours' => $hours,
+            // Kasir langsung confirmed karena bayar di tempat
+            'status' => Booking::STATUS_CONFIRMED,
+            'price_per_hour' => self::PRICE_PER_HOUR,
+            'total_price' => $total,
+            'notes' => 'Walk-in — dicatat oleh kasir.'
+                                .($customer ? '' : ' (tamu/non-member)'),
+        ]);
 
         return back()->with('success',
             'Booking atas nama "'.$validated['customer_name'].'" berhasil dibuat dan langsung dikonfirmasi.'
@@ -257,6 +439,8 @@ class BookingController extends Controller
      */
     public function getSlots(Request $request)
     {
+        self::cleanupExpiredHolds();
+
         $today = now()->toDateString();
         $date = $request->input('date', $today);
         if ($date < $today) {
