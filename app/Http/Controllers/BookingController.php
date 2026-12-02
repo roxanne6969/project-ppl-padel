@@ -39,7 +39,7 @@ class BookingController extends Controller
             'court_id' => ['required', 'exists:courts,id'],
             'date' => ['required', 'date', 'after_or_equal:today'],
             'start_time' => ['required', 'regex:/^\d{2}:\d{2}$/'],
-            'duration_hours' => ['required', 'integer', 'min:1', 'max:8'],
+            'duration_hours' => ['required', 'integer', 'min:1', 'max:24'],
             'promo_code' => ['nullable', 'string'],
         ]);
 
@@ -55,8 +55,10 @@ class BookingController extends Controller
             ], 422);
         }
 
+        $court = Court::query()->findOrFail($validated['court_id']);
+        $pricePerHour = (int) ($court->price_per_hour ?: self::PRICE_PER_HOUR);
         $hours = (int) $validated['duration_hours'];
-        $total = $hours * self::PRICE_PER_HOUR;
+        $total = $hours * $pricePerHour;
 
         if (! empty($validated['promo_code'])) {
             $promo = Promo::where('code', strtoupper($validated['promo_code']))
@@ -85,7 +87,7 @@ class BookingController extends Controller
         $booking = null;
         $conflict = false;
 
-        DB::transaction(function () use ($validated, $startTime, $endTime, $hours, $total, $request, &$booking, &$conflict): void {
+        DB::transaction(function () use ($validated, $startTime, $endTime, $hours, $pricePerHour, $total, $request, &$booking, &$conflict): void {
             Court::query()
                 ->where('id', $validated['court_id'])
                 ->lockForUpdate()
@@ -113,7 +115,7 @@ class BookingController extends Controller
                 'end_time' => $endTime,
                 'duration_hours' => $hours,
                 'status' => Booking::STATUS_PENDING,
-                'price_per_hour' => self::PRICE_PER_HOUR,
+                'price_per_hour' => $pricePerHour,
                 'total_price' => $total,
                 'payment_proof' => null,
             ]);
@@ -160,7 +162,7 @@ class BookingController extends Controller
             'court_id' => ['required', 'exists:courts,id'],
             'date' => ['required', 'date', 'after_or_equal:today'],
             'start_time' => ['required', 'regex:/^\d{2}:\d{2}$/'],
-            'duration_hours' => ['required', 'integer', 'min:1', 'max:8'],
+            'duration_hours' => ['required', 'integer', 'min:1', 'max:24'],
             'promo_code' => ['nullable', 'string'],
             'payment_proof' => ['required', 'file', 'image', 'mimes:jpg,jpeg,png,webp', 'max:5120'],
             'held_booking_id' => ['nullable', 'integer'],
@@ -230,8 +232,10 @@ class BookingController extends Controller
             ])->withInput();
         }
 
+        $court = Court::query()->findOrFail($validated['court_id']);
+        $pricePerHour = (int) ($court->price_per_hour ?: self::PRICE_PER_HOUR);
         $hours = (int) $validated['duration_hours'];
-        $total = $hours * self::PRICE_PER_HOUR;
+        $total = $hours * $pricePerHour;
 
         if (! empty($request->promo_code)) {
             $promo = Promo::where('code', strtoupper($request->promo_code))
@@ -247,8 +251,6 @@ class BookingController extends Controller
             }
         }
 
-        $court = Court::query()->findOrFail($validated['court_id']);
-
         $paymentProofPath = $request->file('payment_proof')->store('payments', 'public');
 
         Booking::query()->create([
@@ -259,7 +261,7 @@ class BookingController extends Controller
             'end_time' => $endTime,
             'duration_hours' => $hours,
             'status' => Booking::STATUS_PENDING,
-            'price_per_hour' => self::PRICE_PER_HOUR,
+            'price_per_hour' => $pricePerHour,
             'total_price' => $total,
             'payment_proof' => $paymentProofPath,
         ]);
@@ -301,7 +303,7 @@ class BookingController extends Controller
             'court_id' => ['required', 'exists:courts,id'],
             'date' => ['required', 'date', 'after_or_equal:today'],
             'start_time' => ['required', 'regex:/^\d{2}:\d{2}$/'],
-            'duration_hours' => ['required', 'integer', 'min:1', 'max:8'],
+            'duration_hours' => ['required', 'integer', 'min:1', 'max:24'],
         ], [
             'customer_name.required' => 'Nama pelanggan wajib diisi.',
             'court_id.required' => 'Lapangan wajib dipilih.',
@@ -340,9 +342,10 @@ class BookingController extends Controller
             ])->withInput();
         }
 
-        $hours = (int) $validated['duration_hours'];
-        $total = $hours * self::PRICE_PER_HOUR;
         $court = Court::query()->findOrFail($validated['court_id']);
+        $pricePerHour = (int) ($court->price_per_hour ?: self::PRICE_PER_HOUR);
+        $hours = (int) $validated['duration_hours'];
+        $total = $hours * $pricePerHour;
 
         // Cari user pelanggan berdasarkan nama (walk-in: gunakan akun kasir sendiri jika tidak ditemukan)
         $customer = User::where('name', $validated['customer_name'])
@@ -360,7 +363,7 @@ class BookingController extends Controller
             'duration_hours' => $hours,
             // Kasir langsung confirmed karena bayar di tempat
             'status' => Booking::STATUS_CONFIRMED,
-            'price_per_hour' => self::PRICE_PER_HOUR,
+            'price_per_hour' => $pricePerHour,
             'total_price' => $total,
             'notes' => 'Walk-in — dicatat oleh kasir.'
                                 .($customer ? '' : ' (tamu/non-member)'),

@@ -401,10 +401,10 @@ a:hover {
 .auth-card, .auth-card--glass {
     background: #ffffff;
     border: 1px solid #cbd5e1;
-    border-radius: 4px;
-    padding: 24px;
-    width: min(400px, 100%);
-    box-shadow: none;
+    border-radius: 10px;
+    padding: 28px;
+    width: min(440px, 100%);
+    box-shadow: 0 4px 20px rgba(15, 23, 42, 0.06);
     color: var(--text-color);
 }
 
@@ -846,18 +846,49 @@ a:hover {
     gap: 8px;
 }
 
+.input-group .form-control {
+    flex: 1;
+    min-width: 0;
+}
+
 .toggle-password {
     border: 1px solid var(--border-color);
     background: #f3f4f6;
+    color: #374151;
+    font-size: 12px;
+    font-weight: 600;
     padding: 8px 12px;
     border-radius: var(--border-radius);
     cursor: pointer;
+    flex-shrink: 0;
+    white-space: nowrap;
+}
+.toggle-password:hover {
+    background: #e5e7eb;
+}
+
+.form-hint {
+    display: block;
+    font-size: 12px;
+    color: var(--muted-color);
+    margin-top: 4px;
+    line-height: 1.4;
+}
+
+.form-hint--valid {
+    color: #059669;
 }
 
 .inline-grid {
     display: grid;
     grid-template-columns: 1fr 1fr;
     gap: 12px;
+}
+
+@media (max-width: 480px) {
+    .inline-grid {
+        grid-template-columns: 1fr;
+    }
 }
 
 .helper-text {
@@ -1064,14 +1095,31 @@ a:hover {
 .db-slot-free {
     background: var(--success-bg);
     border-color: var(--success-border);
+    cursor: pointer;
+}
+.db-slot-free:hover {
+    border-color: var(--primary-color);
+    box-shadow: 0 2px 8px rgba(37, 99, 235, 0.16);
 }
 .db-slot-free .db-slot-time {
     color: var(--success-text);
 }
 
+.db-slot-selected {
+    background: var(--primary-color) !important;
+    border-color: var(--primary-color) !important;
+    box-shadow: 0 2px 8px rgba(37, 99, 235, 0.25);
+}
+.db-slot-selected .db-slot-time,
+.db-slot-selected .db-slot-label {
+    color: #ffffff !important;
+}
+
 .db-slot-booked {
     background: #f3f4f6;
     border-color: var(--border-color);
+    cursor: not-allowed;
+    opacity: 0.78;
 }
 .db-slot-booked .db-slot-time {
     color: var(--muted-color);

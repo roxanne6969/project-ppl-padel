@@ -73,8 +73,8 @@
                     <select class="db-input" id="kasir_court_id" name="court_id" required>
                         <option value="">Pilih lapangan…</option>
                         @foreach ($courts as $court)
-                            <option value="{{ $court->id }}" @selected(old('court_id') == $court->id)>
-                                {{ $court->name }} — {{ $court->location }}
+                            <option value="{{ $court->id }}" data-price="{{ (int) $court->price_per_hour }}" @selected(old('court_id') == $court->id)>
+                                {{ $court->name }} — {{ $court->location }} (Rp {{ number_format($court->price_per_hour, 0, ',', '.') }}/jam)
                             </option>
                         @endforeach
                     </select>
@@ -228,7 +228,7 @@
     {{-- ════════ SCRIPT: Ringkasan real-time form kasir ════════ --}}
     <script>
     (function () {
-        const PRICE_PER_HOUR = 300000;
+        const DEFAULT_PRICE_PER_HOUR = {{ (int) ($courts->first()->price_per_hour ?? 300000) }};
         const TODAY = '{{ now()->toDateString() }}';
 
         const courtSel = document.getElementById('kasir_court_id');
@@ -238,7 +238,23 @@
 
         function fmt(n) { return 'Rp ' + n.toLocaleString('id-ID'); }
 
+        function getKasirPricePerHour() {
+            const opt = courtSel?.options[courtSel.selectedIndex];
+            const p = parseInt(opt?.getAttribute('data-price'));
+            return !isNaN(p) && p > 0 ? p : DEFAULT_PRICE_PER_HOUR;
+        }
+
+        function updateKasirDurationOptions() {
+            const pricePerHour = getKasirPricePerHour();
+            if (!durSel) return;
+            Array.from(durSel.options).forEach(opt => {
+                const hrs = parseInt(opt.value) || 1;
+                opt.textContent = `${hrs} jam — ${fmt(hrs * pricePerHour)}`;
+            });
+        }
+
         function updateKasirSummary() {
+            const pricePerHour = getKasirPricePerHour();
             const dur      = parseInt(durSel?.value) || 1;
             const courtTxt = courtSel?.options[courtSel.selectedIndex]?.text ?? '—';
             const dateTxt  = datePick?.value || '—';
@@ -247,10 +263,15 @@
             document.getElementById('kps-court').textContent = courtSel?.value ? courtTxt : '—';
             document.getElementById('kps-date').textContent  = dateTxt;
             document.getElementById('kps-time').textContent  = timeTxt !== '—' ? `${timeTxt} (${dur} jam)` : '—';
-            document.getElementById('kps-total').textContent = fmt(dur * PRICE_PER_HOUR);
+            document.getElementById('kps-total').textContent = fmt(dur * pricePerHour);
         }
 
-        [courtSel, timeSel, durSel].forEach(el => el?.addEventListener('change', updateKasirSummary));
+        courtSel?.addEventListener('change', () => {
+            updateKasirDurationOptions();
+            updateKasirSummary();
+        });
+        [timeSel, durSel].forEach(el => el?.addEventListener('change', updateKasirSummary));
+        updateKasirDurationOptions();
 
         // Cegah tanggal lampau
         datePick?.addEventListener('change', function () {
@@ -292,7 +313,7 @@
             ['kps-court','kps-date','kps-time'].forEach(id => {
                 document.getElementById(id).textContent = '—';
             });
-            document.getElementById('kps-total').textContent = 'Rp 300.000';
+            document.getElementById('kps-total').textContent = fmt(DEFAULT_PRICE_PER_HOUR);
         }, 10);
     }
     </script>

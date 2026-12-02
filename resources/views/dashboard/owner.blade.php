@@ -14,6 +14,8 @@
         </div>
     </div>
 
+    @include('partials.flash')
+
     {{-- Stats --}}
     <div class="db-stats-grid db-stats-3">
         <div class="db-stat-card db-stat-card--highlight">
@@ -199,6 +201,70 @@
         </div>
     </div>
 
+    {{-- Kelola Harga Lapangan --}}
+    <div class="db-card" style="margin-bottom: 16px;">
+        <div class="db-card-header">
+            <div class="db-card-title">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="1" x2="12" y2="23"/><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg>
+                Kelola Harga Sewa Lapangan
+            </div>
+            <span class="db-page-badge db-badge-owner">{{ $courts->count() }} Lapangan</span>
+        </div>
+        <div class="db-table-wrap">
+            <table class="db-table">
+                <thead>
+                    <tr>
+                        <th>Nama Lapangan</th>
+                        <th>Lokasi</th>
+                        <th>Harga Saat Ini</th>
+                        <th>Terakhir Diperbarui</th>
+                        <th>Atur Harga Baru (Rp / Jam)</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @forelse ($courts as $court)
+                        <tr>
+                            <td><span class="db-court-name">{{ $court->name }}</span></td>
+                            <td class="db-muted">{{ $court->location ?? '-' }}</td>
+                            <td class="db-price-cell db-nowrap">Rp {{ number_format($court->price_per_hour, 0, ',', '.') }} / jam</td>
+                            <td class="db-muted db-nowrap">
+                                @if ($court->updated_at)
+                                    <div>{{ $court->updated_at->format('d M Y, H:i') }}</div>
+                                    <div style="font-size: 11px; color: #94a3b8;">{{ $court->updated_at->diffForHumans() }}</div>
+                                @else
+                                    —
+                                @endif
+                            </td>
+                            <td>
+                                <form method="POST" action="{{ route('owner.courts.price.update', $court) }}" style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+                                    @csrf
+                                    @method('PUT')
+                                    <input
+                                        type="number"
+                                        name="price_per_hour"
+                                        class="db-input"
+                                        value="{{ old('price_per_hour', (int) $court->price_per_hour) }}"
+                                        min="1000"
+                                        step="1000"
+                                        required
+                                        style="width: 170px;"
+                                        aria-label="Harga per jam {{ $court->name }}">
+                                    <button type="submit" class="db-btn db-btn-primary db-btn-sm" style="padding: 8px 14px; font-size: 12px;">
+                                        Simpan Harga
+                                    </button>
+                                </form>
+                            </td>
+                        </tr>
+                    @empty
+                        <tr>
+                            <td colspan="5" class="db-muted" style="text-align: center; padding: 20px;">Belum ada data lapangan.</td>
+                        </tr>
+                    @endforelse
+                </tbody>
+            </table>
+        </div>
+    </div>
+
     {{-- Kelola Kode Promo --}}
     <div class="db-grid-30-70" style="margin-bottom: 16px;">
         {{-- Form Tambah Promo --}}
@@ -221,7 +287,7 @@
                         <input class="db-input" type="number" name="discount_percentage" id="discount_percentage" min="1" max="100" required placeholder="Cth: 10">
                     </div>
                     <div class="db-form-group" style="display: flex; align-items: center; gap: 8px;">
-                        <input type="checkbox" name="is_active" id="is_active" checked>
+                        <input type="checkbox" name="is_active" id="is_active" value="1" checked>
                         <label class="db-label" for="is_active" style="margin-bottom: 0;">Aktifkan Promo</label>
                     </div>
                     <button type="submit" class="db-btn db-btn-primary" style="width: 100%;">Simpan Promo</button>
@@ -260,7 +326,7 @@
                                     @endif
                                 </td>
                                 <td>
-                                    <form method="POST" action="{{ route('owner.promos.destroy', $promo) }}" style="display:inline-block;" onsubmit="return confirm('Hapus promo ini?');">
+                                    <form method="POST" action="{{ route('owner.promos.destroy', $promo) }}" class="delete-promo-form" data-promo-code="{{ $promo->code }}" style="display:inline-block;">
                                         @csrf
                                         @method('DELETE')
                                         <button type="submit" class="db-btn-sm" style="background: rgba(239, 68, 68, 0.1); color: #f87171; border: 1px solid rgba(239, 68, 68, 0.2); padding: 6px 8px; border-radius: 6px; cursor: pointer;" title="Hapus Promo">
@@ -345,6 +411,27 @@
                     confirmButtonColor: '#ef4444',
                     cancelButtonColor: '#6b7280',
                     confirmButtonText: 'Hapus Akun',
+                    cancelButtonText: 'Batal',
+                    animation: false
+                }).then((result) => {
+                    if (result.isConfirmed) {
+                        form.submit();
+                    }
+                });
+            });
+        });
+        document.querySelectorAll('.delete-promo-form').forEach(form => {
+            form.addEventListener('submit', function(e) {
+                e.preventDefault();
+                const code = form.getAttribute('data-promo-code') || 'ini';
+                Swal.fire({
+                    title: 'Konfirmasi Hapus Promo',
+                    text: `Apakah Anda yakin ingin menghapus kode promo "${code}"? Tindakan ini tidak dapat dibatalkan.`,
+                    icon: 'warning',
+                    showCancelButton: true,
+                    confirmButtonColor: '#ef4444',
+                    cancelButtonColor: '#6b7280',
+                    confirmButtonText: 'Hapus Promo',
                     cancelButtonText: 'Batal',
                     animation: false
                 }).then((result) => {

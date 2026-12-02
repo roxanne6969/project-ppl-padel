@@ -2,6 +2,7 @@
 
 use App\Http\Controllers\AuthController;
 use App\Http\Controllers\BookingController;
+use App\Http\Controllers\CourtController;
 use App\Http\Controllers\DashboardController;
 use App\Http\Controllers\PromoController;
 use App\Http\Controllers\ReportController;
@@ -27,6 +28,8 @@ Route::middleware('auth')->group(function () {
     Route::get('/dashboard', [DashboardController::class, 'index'])->name('dashboard');
 
     Route::middleware('role:user')->group(function () {
+        Route::get('/profile', [UserController::class, 'editProfile'])->name('profile.edit');
+        Route::put('/profile', [UserController::class, 'updateProfile'])->name('profile.update');
         Route::post('/bookings', [BookingController::class, 'store'])->name('bookings.store');
         Route::post('/bookings/{booking}/payment', [BookingController::class, 'uploadPayment'])->name('bookings.payment');
         Route::post('/api/bookings/hold', [BookingController::class, 'hold'])->name('api.bookings.hold');
@@ -53,5 +56,6 @@ Route::middleware('auth')->group(function () {
         Route::post('/promos', [PromoController::class, 'store'])->name('owner.promos.store');
         Route::put('/promos/{promo}', [PromoController::class, 'update'])->name('owner.promos.update');
         Route::delete('/promos/{promo}', [PromoController::class, 'destroy'])->name('owner.promos.destroy');
+        Route::put('/courts/{court}/price', [CourtController::class, 'updatePrice'])->name('owner.courts.price.update');
     });
 });

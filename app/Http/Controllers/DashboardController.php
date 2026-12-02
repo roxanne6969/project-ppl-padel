@@ -112,6 +112,7 @@ class DashboardController extends Controller
             ->get();
 
         $promos = Promo::orderBy('created_at', 'desc')->get();
+        $courts = Court::query()->orderBy('name')->get();
 
         return view('dashboard.owner', [
             'users' => $users,
@@ -119,6 +120,7 @@ class DashboardController extends Controller
             'activeAdmins' => $activeAdmins,
             'bookings' => $bookings,
             'promos' => $promos,
+            'courts' => $courts,
         ]);
     }
 

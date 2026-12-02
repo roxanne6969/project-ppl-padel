@@ -469,13 +469,18 @@
                 </div>
                 <div class="db-slot-legend">
                     <span class="db-legend-dot db-legend-available"></span> Tersedia
+                    <span class="db-legend-dot" style="background: var(--primary-color); margin-left:12px"></span> Dipilih
                     <span class="db-legend-dot db-legend-booked" style="margin-left:12px"></span> Terisi
                 </div>
             </div>
             <div class="db-slot-grid" data-court-slot-grid="{{ $court->id }}">
                 @foreach ($slots as $slot)
                     @php $status = $bookingMap[$court->id][$slot] ?? null; @endphp
-                    <div class="db-slot {{ $status ? 'db-slot-booked' : 'db-slot-free' }}">
+                    <div class="db-slot {{ $status ? 'db-slot-booked' : 'db-slot-free' }}"
+                         data-slot="{{ $slot }}"
+                         role="button"
+                         tabindex="{{ $status ? '-1' : '0' }}"
+                         aria-disabled="{{ $status ? 'true' : 'false' }}">
                         <div class="db-slot-time">{{ $slot }}</div>
                         <div class="db-slot-label">{{ $status ? ucfirst($status) : 'Tersedia' }}</div>
                     </div>
@@ -486,19 +491,22 @@
 
 
     {{-- ════════ HARGA LAPANGAN ════════ --}}
+    @php
+        $defaultPricePerHour = (int) ($courts->first()->price_per_hour ?? 300000);
+    @endphp
     <div class="db-card">
         <div class="db-card-header">
             <div class="db-card-title">
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="1" x2="12" y2="23"/><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg>
                 Daftar Harga Sewa
             </div>
-            <span class="db-page-badge db-badge-user">Rp 300.000 / jam</span>
+            <span class="db-page-badge db-badge-user" id="price-rate-badge">Rp {{ number_format($defaultPricePerHour, 0, ',', '.') }} / jam</span>
         </div>
         <div class="db-price-grid">
             @for ($i = 1; $i <= 8; $i++)
                 <div class="db-price-item {{ old('duration_hours', 1) == $i ? 'db-price-item--highlight' : '' }}" data-hours="{{ $i }}">
                     <div class="db-price-duration">{{ $i }} Jam</div>
-                    <div class="db-price-amount">Rp {{ number_format($i * 300000, 0, ',', '.') }}</div>
+                    <div class="db-price-amount">Rp {{ number_format($i * $defaultPricePerHour, 0, ',', '.') }}</div>
                     @if($i === 1)
                         <div class="db-price-tag">Populer</div>
                     @endif
@@ -525,7 +533,7 @@
                     <select class="db-input" id="court_id" name="court_id" required>
                         <option value="">Pilih lapangan…</option>
                         @foreach ($courts as $court)
-                            <option value="{{ $court->id }}" @selected(old('court_id') == $court->id)>{{ $court->name }}</option>
+                            <option value="{{ $court->id }}" data-price="{{ (int) $court->price_per_hour }}" @selected(old('court_id') == $court->id)>{{ $court->name }} (Rp {{ number_format($court->price_per_hour, 0, ',', '.') }}/jam)</option>
                         @endforeach
                     </select>
                 </div>
@@ -555,8 +563,8 @@
                 <div class="db-form-group">
                     <label class="db-label" for="duration_hours">Durasi</label>
                     <select class="db-input" id="duration_hours" name="duration_hours" required>
-                        @for ($i = 1; $i <= 8; $i++)
-                            <option value="{{ $i }}" @selected(old('duration_hours', 1) == $i)>{{ $i }} jam — Rp {{ number_format($i * 300000, 0, ',', '.') }}</option>
+                        @for ($i = 1; $i <= 24; $i++)
+                            <option value="{{ $i }}" @selected(old('duration_hours', 1) == $i)>{{ $i }} jam — Rp {{ number_format($i * $defaultPricePerHour, 0, ',', '.') }}</option>
                         @endfor
                     </select>
                 </div>
@@ -586,7 +594,7 @@
                 </div>
                 <div class="db-price-summary-row db-price-summary-total">
                     <span>Total Bayar</span>
-                    <span id="ps-total">Rp 300.000</span>
+                    <span id="ps-total">Rp {{ number_format($defaultPricePerHour, 0, ',', '.') }}</span>
                 </div>
             </div>
 
@@ -667,7 +675,7 @@
     {{-- ════════ JS ════════ --}}
     <script>
     (function () {
-        const PRICE_PER_HOUR = 300000;
+        const DEFAULT_PRICE_PER_HOUR = {{ $defaultPricePerHour }};
         const TODAY = '{{ now()->toDateString() }}';
 
         // ── All slots (00:00 – 23:00) ──
@@ -696,9 +704,37 @@
             return 'Rp ' + n.toLocaleString('id-ID');
         }
 
+        function getSelectedPricePerHour() {
+            const opt = courtSel?.options[courtSel.selectedIndex];
+            const p = parseInt(opt?.getAttribute('data-price'));
+            return !isNaN(p) && p > 0 ? p : DEFAULT_PRICE_PER_HOUR;
+        }
+
+        function updatePriceOptions() {
+            const pricePerHour = getSelectedPricePerHour();
+            const badgeEl = document.getElementById('price-rate-badge');
+            if (badgeEl) {
+                badgeEl.textContent = `${formatRupiah(pricePerHour)} / jam`;
+            }
+            document.querySelectorAll('.db-price-item').forEach(item => {
+                const hrs = parseInt(item.getAttribute('data-hours')) || 1;
+                const amountEl = item.querySelector('.db-price-amount');
+                if (amountEl) {
+                    amountEl.textContent = formatRupiah(hrs * pricePerHour);
+                }
+            });
+            if (durSel) {
+                Array.from(durSel.options).forEach(opt => {
+                    const hrs = parseInt(opt.value) || 1;
+                    opt.textContent = `${hrs} jam — ${formatRupiah(hrs * pricePerHour)}`;
+                });
+            }
+        }
+
         function updateSummary() {
+            const pricePerHour = getSelectedPricePerHour();
             const dur      = parseInt(durSel.value) || 1;
-            let total      = dur * PRICE_PER_HOUR;
+            let total      = dur * pricePerHour;
             const courtTxt = courtSel.options[courtSel.selectedIndex]?.text ?? '—';
             const dateTxt  = mainDatePicker?.value || '—';
             const timeTxt  = timeSel.value || '—';
@@ -715,13 +751,18 @@
             
             const totalEl = document.getElementById('ps-total');
             if (discount > 0) {
-                totalEl.innerHTML = `<del style="color: #94a3b8; font-size: 13px; margin-right: 8px;">${formatRupiah(dur * PRICE_PER_HOUR)}</del>${formatRupiah(total)}`;
+                totalEl.innerHTML = `<del style="color: #94a3b8; font-size: 13px; margin-right: 8px;">${formatRupiah(dur * pricePerHour)}</del>${formatRupiah(total)}`;
             } else {
                 totalEl.textContent = formatRupiah(total);
             }
         }
 
-        [courtSel, timeSel, durSel].forEach(el => el?.addEventListener('change', updateSummary));
+        courtSel?.addEventListener('change', () => {
+            updatePriceOptions();
+            updateSummary();
+        });
+        [timeSel, durSel].forEach(el => el?.addEventListener('change', updateSummary));
+        updatePriceOptions();
         promoInput?.addEventListener('input', () => {
             currentDiscountPercentage = 0;
             promoMsg.textContent = '';
@@ -929,7 +970,7 @@
             function applyTime() {
                 const s   = tempStartH;
                 const eff = tempEndH;
-                const dur = Math.max(1, Math.min(eff - s, 8));
+                const dur = Math.max(1, Math.min(eff - s, 24));
 
                 timeSel.value = fmt24(s);
                 if (durSel) {
@@ -955,8 +996,22 @@
 
             // Sinkronisasi jika durasi diganti di luar modal
             durSel?.addEventListener('change', function() {
-                const s = parseInt((timeSel?.value || '20:00').split(':')[0]) || 20;
+                if (!timeSel?.value) {
+                    if (triggerText) triggerText.textContent = 'Pilih jam bermain';
+                    return;
+                }
+                const s = parseInt(timeSel.value.split(':')[0], 10) || 0;
                 const dur = parseInt(this.value) || 1;
+                updateTriggerDisplay(s, dur);
+            });
+
+            timeSel?.addEventListener('change', function() {
+                if (!this.value) {
+                    if (triggerText) triggerText.textContent = 'Pilih jam bermain';
+                    return;
+                }
+                const s = parseInt(this.value.split(':')[0], 10) || 0;
+                const dur = parseInt(durSel?.value) || 1;
                 updateTriggerDisplay(s, dur);
             });
 
@@ -993,25 +1048,164 @@
         // ── Dynamic Slot Grid (AJAX) ──
         // bookingMap dari server (initial load)
         let currentBookingMap = @json($bookingMap);
+        let isFetchingSlots = false;
 
         function renderSlotGrids(bookingMap) {
-            // Setiap .db-slot-grid di-render ulang berdasarkan bookingMap baru
+            // Setiap .db-slot-grid diperbarui secara in-place jika struktur sudah ada,
+            // sehingga tidak menyebabkan blink/re-render seluruh DOM.
             document.querySelectorAll('[data-court-slot-grid]').forEach(grid => {
                 const courtId = grid.getAttribute('data-court-slot-grid');
-                grid.innerHTML = ALL_SLOTS.map(slot => {
-                    const status = bookingMap[courtId]?.[slot] ?? null;
-                    const label  = status ? (status === 'confirmed' ? 'Dikonfirmasi' : 'Pending') : 'Tersedia';
-                    const cls    = status ? 'db-slot-booked' : 'db-slot-free';
-                    return `<div class="db-slot ${cls}">
-                        <div class="db-slot-time">${slot}</div>
-                        <div class="db-slot-label">${label}</div>
-                    </div>`;
-                }).join('');
+                const existingSlots = grid.children;
+
+                if (existingSlots.length === ALL_SLOTS.length) {
+                    ALL_SLOTS.forEach((slot, index) => {
+                        const status = bookingMap[courtId]?.[slot] ?? null;
+                        const label  = status ? (status === 'confirmed' ? 'Dikonfirmasi' : 'Pending') : 'Tersedia';
+                        const targetCls = `db-slot ${status ? 'db-slot-booked' : 'db-slot-free'}`;
+                        const slotEl = existingSlots[index];
+
+                        slotEl.setAttribute('data-slot', slot);
+                        slotEl.setAttribute('tabindex', status ? '-1' : '0');
+                        slotEl.setAttribute('aria-disabled', status ? 'true' : 'false');
+
+                        if (slotEl.className.replace(' db-slot-selected', '') !== targetCls) {
+                            slotEl.className = targetCls;
+                        }
+                        const labelEl = slotEl.querySelector('.db-slot-label');
+                        if (labelEl && labelEl.textContent !== label) {
+                            labelEl.textContent = label;
+                        }
+                    });
+                } else {
+                    grid.innerHTML = ALL_SLOTS.map(slot => {
+                        const status = bookingMap[courtId]?.[slot] ?? null;
+                        const label  = status ? (status === 'confirmed' ? 'Dikonfirmasi' : 'Pending') : 'Tersedia';
+                        const cls    = status ? 'db-slot-booked' : 'db-slot-free';
+                        return `<div class="db-slot ${cls}" data-slot="${slot}" role="button" tabindex="${status ? '-1' : '0'}" aria-disabled="${status ? 'true' : 'false'}">
+                            <div class="db-slot-time">${slot}</div>
+                            <div class="db-slot-label">${label}</div>
+                        </div>`;
+                    }).join('');
+                }
             });
 
-            // Update stat "Slot Tersedia"
+            // Update stat "Slot Tersedia" dan sinkronkan highlight pilihan
             updateSlotStats(bookingMap);
+            syncSlotGridSelection();
         }
+
+        function syncSlotGridSelection() {
+            const selectedCourtId = courtSel?.value;
+            const startVal = timeSel?.value;
+            const dur = parseInt(durSel?.value) || 1;
+            const startH = startVal ? parseInt(startVal.split(':')[0], 10) : -1;
+
+            document.querySelectorAll('[data-court-slot-grid]').forEach(grid => {
+                const courtId = grid.getAttribute('data-court-slot-grid');
+                const isSameCourt = selectedCourtId && courtId === selectedCourtId;
+
+                grid.querySelectorAll('.db-slot').forEach(slotEl => {
+                    const slotTime = slotEl.getAttribute('data-slot') || '';
+                    const slotH = parseInt(slotTime.split(':')[0], 10);
+                    const isBooked = slotEl.classList.contains('db-slot-booked');
+
+                    const shouldSelect = !isBooked && isSameCourt && startH >= 0 && slotH >= startH && slotH < (startH + dur);
+                    slotEl.classList.toggle('db-slot-selected', shouldSelect);
+                });
+            });
+        }
+
+        function handleSlotClick(slotEl) {
+            if (!slotEl || slotEl.classList.contains('db-slot-booked')) return;
+
+            const grid = slotEl.closest('[data-court-slot-grid]');
+            const courtId = grid?.getAttribute('data-court-slot-grid');
+            const slotTime = slotEl.getAttribute('data-slot');
+            if (!courtId || !slotTime) return;
+
+            const clickedH = parseInt(slotTime.split(':')[0], 10);
+            const currentCourtId = courtSel?.value;
+            const currentStartH = timeSel?.value ? parseInt(timeSel.value.split(':')[0], 10) : -1;
+            const currentDur = parseInt(durSel?.value) || 1;
+
+            // Klik ulang satu-satunya jam yang terpilih => batalkan (cancel) pilihan jam
+            if (currentCourtId === courtId && currentStartH === clickedH && currentDur === 1) {
+                if (timeSel) {
+                    timeSel.value = '';
+                    timeSel.dispatchEvent(new Event('change'));
+                }
+                if (durSel) {
+                    durSel.value = '1';
+                    durSel.dispatchEvent(new Event('change'));
+                }
+                syncSlotGridSelection();
+                return;
+            }
+
+            let nextStartH = clickedH;
+            let nextDur = 1;
+
+            // Jika user mengklik jam akhir rentang (saat durasi > 1), kurangi 1 jam dari akhir
+            if (currentCourtId === courtId && currentStartH >= 0 && currentDur > 1 && clickedH === (currentStartH + currentDur - 1)) {
+                nextStartH = currentStartH;
+                nextDur = currentDur - 1;
+            } else if (currentCourtId === courtId && currentStartH >= 0 && clickedH > currentStartH) {
+                // Jika user mengklik jam lebih akhir di lapangan yang sama, perluas rentang jam (tanpa batas 8 jam)
+                const candidateDur = clickedH - currentStartH + 1;
+                let hasBookedInBetween = false;
+                for (let h = currentStartH; h <= clickedH; h++) {
+                    const sKey = String(h).padStart(2, '0') + ':00';
+                    if (currentBookingMap[courtId]?.[sKey]) {
+                        hasBookedInBetween = true;
+                        break;
+                    }
+                }
+                if (!hasBookedInBetween) {
+                    nextStartH = currentStartH;
+                    nextDur = candidateDur;
+                }
+            } else if (currentCourtId === courtId && clickedH === currentStartH && currentDur > 1) {
+                // Klik ulang jam awal saat durasi > 1 akan mengecilkan kembali jadi 1 jam
+                nextStartH = clickedH;
+                nextDur = 1;
+            }
+
+            if (courtSel && courtSel.value !== courtId) {
+                courtSel.value = courtId;
+                courtSel.dispatchEvent(new Event('change'));
+            }
+
+            if (timeSel) {
+                timeSel.value = String(nextStartH).padStart(2, '0') + ':00';
+                timeSel.dispatchEvent(new Event('change'));
+            }
+
+            if (durSel) {
+                durSel.value = String(nextDur);
+                durSel.dispatchEvent(new Event('change'));
+            }
+
+            syncSlotGridSelection();
+        }
+
+        document.querySelectorAll('[data-court-slot-grid]').forEach(grid => {
+            grid.addEventListener('click', e => {
+                const slotEl = e.target.closest('.db-slot-free');
+                if (slotEl) handleSlotClick(slotEl);
+            });
+            grid.addEventListener('keydown', e => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                    const slotEl = e.target.closest('.db-slot-free');
+                    if (slotEl) {
+                        e.preventDefault();
+                        handleSlotClick(slotEl);
+                    }
+                }
+            });
+        });
+
+        [courtSel, timeSel, durSel].forEach(el => el?.addEventListener('change', syncSlotGridSelection));
+        syncSlotGridSelection();
 
         function updateSlotStats(bookingMap) {
             const courtCount = document.querySelectorAll('[data-court-slot-grid]').length;
@@ -1044,18 +1238,22 @@
             });
         }
 
-        async function fetchSlotsForDate(date) {
+        async function fetchSlotsForDate(date, { silent = false } = {}) {
             if (!date) return;
+            if (silent && isFetchingSlots) return;
             if (date < TODAY) {
                 date = TODAY;
                 if (mainDatePicker) mainDatePicker.value = TODAY;
                 if (bookingDate) bookingDate.value = TODAY;
             }
-            setSlotGridLoading(true);
+            isFetchingSlots = true;
+            if (!silent) {
+                setSlotGridLoading(true);
+            }
 
             // Update tanggal yang tampil di stat card
             const dateStatEl = document.querySelector('.db-stat-date');
-            if (dateStatEl && date) {
+            if (!silent && dateStatEl && date) {
                 try {
                     const d = new Date(date + 'T00:00:00');
                     dateStatEl.textContent = d.toLocaleDateString('id-ID', {day:'2-digit', month:'short', year:'numeric'});
@@ -1071,12 +1269,19 @@
                 });
                 if (!res.ok) throw new Error('Network error');
                 const bookingMap = await res.json();
-                currentBookingMap = bookingMap;
-                renderSlotGrids(bookingMap);
+
+                // Hanya perbarui DOM jika ada perubahan data slot atau bukan silent polling
+                if (!silent || JSON.stringify(bookingMap) !== JSON.stringify(currentBookingMap)) {
+                    currentBookingMap = bookingMap;
+                    renderSlotGrids(bookingMap);
+                }
             } catch (err) {
                 console.error('Gagal memuat slot:', err);
             } finally {
-                setSlotGridLoading(false);
+                isFetchingSlots = false;
+                if (!silent) {
+                    setSlotGridLoading(false);
+                }
             }
         }
 
@@ -1140,7 +1345,7 @@
                 });
             } catch (e) {}
 
-            fetchSlotsForDate(mainDatePicker ? mainDatePicker.value : TODAY);
+            fetchSlotsForDate(mainDatePicker ? mainDatePicker.value : TODAY, { silent: true });
         }
 
         function formatFileSize(bytes) {
@@ -1316,8 +1521,9 @@
         }
 
         function openModal() {
+            const pricePerHour = getSelectedPricePerHour();
             const dur     = parseInt(durSel.value) || 1;
-            let total     = dur * PRICE_PER_HOUR;
+            let total     = dur * pricePerHour;
             let discountHtml = '';
 
             if (currentDiscountPercentage > 0) {
@@ -1430,7 +1636,7 @@
                         confirmButtonColor: '#2563eb',
                         animation: false
                     });
-                    fetchSlotsForDate(mainDatePicker.value);
+                    fetchSlotsForDate(mainDatePicker.value, { silent: true });
                     return;
                 }
 
@@ -1442,7 +1648,7 @@
                 paymentExpired = false;
 
                 openModal();
-                fetchSlotsForDate(mainDatePicker.value);
+                fetchSlotsForDate(mainDatePicker.value, { silent: true });
             } catch (err) {
                 Swal.fire({
                     title: 'Kesalahan Jaringan',
@@ -1467,7 +1673,7 @@
         // ── Real-Time Slot Polling (Update Slot Jika Ada Transaksi dari User Lain) ──
         setInterval(() => {
             if (document.visibilityState === 'visible' && !backdrop.classList.contains('qr-modal-open')) {
-                fetchSlotsForDate(mainDatePicker ? mainDatePicker.value : TODAY);
+                fetchSlotsForDate(mainDatePicker ? mainDatePicker.value : TODAY, { silent: true });
             }
         }, 5000);
 
